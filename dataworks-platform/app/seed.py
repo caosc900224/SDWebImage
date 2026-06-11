@@ -2,8 +2,24 @@
 from .database import get_conn
 
 
+LINEAGE = [
+    ("trade.orders", "ods_orders", "sync_orders_2_ods"),
+    ("ucenter.users", "ods_users", "sync_users_2_ods"),
+    ("ods_orders", "dwd_trade_order_di", "dwd_trade_order_di"),
+    ("ods_users", "dwd_trade_order_di", "dwd_trade_order_di"),
+    ("dwd_trade_order_di", "ads_gmv_daily", "ads_gmv_daily"),
+]
+
+
+def _seed_lineage(conn) -> None:
+    if conn.execute("SELECT COUNT(*) FROM lineage").fetchone()[0] == 0:
+        conn.executemany(
+            "INSERT INTO lineage(src_table, dst_table, via) VALUES (?,?,?)", LINEAGE)
+
+
 def seed_if_empty() -> None:
     with get_conn() as conn:
+        _seed_lineage(conn)
         if conn.execute("SELECT COUNT(*) FROM workflows").fetchone()[0] > 0:
             return
 

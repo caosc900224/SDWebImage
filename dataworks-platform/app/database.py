@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS workflows (
     name        TEXT NOT NULL UNIQUE,
     owner       TEXT NOT NULL DEFAULT 'admin',
     schedule    TEXT NOT NULL DEFAULT '00 02 * * *',
+    status      TEXT NOT NULL DEFAULT 'online',   -- online / paused
     description TEXT DEFAULT '',
     created_at  TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
@@ -101,7 +102,20 @@ CREATE TABLE IF NOT EXISTS catalog_columns (
     data_type   TEXT NOT NULL,
     comment     TEXT DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS lineage (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    src_table   TEXT NOT NULL,
+    dst_table   TEXT NOT NULL,
+    via         TEXT DEFAULT '',   -- 产生该血缘的任务/节点名
+    UNIQUE(src_table, dst_table)
+);
 """
+
+# 老库升级：为已存在的表补充新增列
+MIGRATIONS = [
+    "ALTER TABLE workflows ADD COLUMN status TEXT NOT NULL DEFAULT 'online'",
+]
 
 
 def get_conn() -> sqlite3.Connection:
@@ -114,6 +128,11 @@ def get_conn() -> sqlite3.Connection:
 def init_db() -> None:
     with get_conn() as conn:
         conn.executescript(SCHEMA)
+        for migration in MIGRATIONS:
+            try:
+                conn.execute(migration)
+            except sqlite3.OperationalError:
+                pass  # 列已存在
 
 
 def rows_to_dicts(rows) -> list[dict]:

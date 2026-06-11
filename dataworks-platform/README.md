@@ -9,10 +9,10 @@
 | 工作台 | 平台总览：数据源 / 任务 / 实例 / 质量规则统计 |
 | 数据源管理 | 注册、查看、删除 MySQL / Oracle / OSS / Kafka 等数据源连接 |
 | 数据集成 | 配置「源 → 目标」离线同步任务，一键试跑 |
-| 数据开发 | 业务流程（工作流）+ 节点（SQL/Shell/同步），按 DAG 依赖调度执行 |
-| 运维中心 | 任务实例列表、运行状态、运行日志 |
-| 数据质量 | 表级质量规则（非空 / 唯一 / 行数波动），手动触发校验 |
-| 数据地图 | 元数据目录：库、表、字段、负责人，支持关键字搜索 |
+| 数据开发 | 业务流程（工作流）+ 节点（SQL/Shell/同步），DAG 可视化，按依赖调度执行，支持 cron 定时调度与暂停/恢复 |
+| 运维中心 | 任务实例列表、运行状态、运行日志，失败实例一键重跑 |
+| 数据质量 | 表级质量规则（非空 / 唯一 / 行数波动），手动触发校验；工作流跑成功后自动校验关联表 |
+| 数据地图 | 元数据目录：库、表、字段、负责人，关键字搜索，表级血缘（上下游） |
 
 ## 快速开始
 
@@ -43,14 +43,18 @@ GET    /api/workflows                    工作流列表（含节点与依赖）
 POST   /api/workflows                    新建工作流
 POST   /api/workflows/{id}/nodes         新增节点（可声明上游依赖）
 POST   /api/workflows/{id}/run           按 DAG 拓扑序运行整个工作流
+POST   /api/workflows/{id}/pause         暂停定时调度
+POST   /api/workflows/{id}/resume        恢复定时调度
 GET    /api/instances                    任务实例（运维中心）
 GET    /api/instances/{id}/log           实例运行日志
+POST   /api/instances/{id}/rerun         重跑实例对应节点
 GET    /api/quality/rules                质量规则列表
 POST   /api/quality/rules                新建质量规则
 POST   /api/quality/rules/{id}/check     触发一次质量校验
 GET    /api/quality/checks               质量校验记录
 GET    /api/catalog/tables?keyword=...   数据地图：搜索表
 GET    /api/catalog/tables/{id}          表详情（含字段）
+GET    /api/catalog/tables/{id}/lineage  表级血缘（上下游）
 ```
 
 ## 目录结构

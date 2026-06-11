@@ -18,6 +18,7 @@ WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 def startup() -> None:
     init_db()
     seed_if_empty()
+    scheduler.start_scheduler()
 
 
 @app.get("/", include_in_schema=False)
@@ -195,9 +196,27 @@ def run_workflow(wf_id: int):
         if not conn.execute("SELECT 1 FROM workflows WHERE id=?", (wf_id,)).fetchone():
             raise HTTPException(404, "工作流不存在")
     try:
-        return {"results": scheduler.run_workflow(wf_id)}
+        return scheduler.run_workflow(wf_id)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+@app.post("/api/workflows/{wf_id}/pause")
+def pause_workflow(wf_id: int):
+    return _set_workflow_status(wf_id, "paused")
+
+
+@app.post("/api/workflows/{wf_id}/resume")
+def resume_workflow(wf_id: int):
+    return _set_workflow_status(wf_id, "online")
+
+
+def _set_workflow_status(wf_id: int, status: str) -> dict:
+    with get_conn() as conn:
+        cur = conn.execute("UPDATE workflows SET status=? WHERE id=?", (status, wf_id))
+        if cur.rowcount == 0:
+            raise HTTPException(404, "工作流不存在")
+    return {"id": wf_id, "status": status}
 
 
 # ---------- 运维中心 ----------
@@ -215,6 +234,14 @@ def list_instances(status: str | None = None, limit: int = 50):
     args.append(min(limit, 500))
     with get_conn() as conn:
         return rows_to_dicts(conn.execute(sql, args))
+
+
+@app.post("/api/instances/{instance_id}/rerun")
+def rerun_instance(instance_id: int):
+    try:
+        return scheduler.rerun_instance(instance_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/instances/{instance_id}/log")
@@ -294,3 +321,17 @@ def table_detail(table_id: int):
     result = dict(table)
     result["columns"] = columns
     return result
+
+
+@app.get("/api/catalog/tables/{table_id}/lineage")
+def table_lineage(table_id: int):
+    with get_conn() as conn:
+        table = conn.execute("SELECT table_name FROM catalog_tables WHERE id=?", (table_id,)).fetchone()
+        if not table:
+            raise HTTPException(404, "表不存在")
+        name = table["table_name"]
+        upstream = rows_to_dicts(conn.execute(
+            "SELECT src_table, via FROM lineage WHERE dst_table=?", (name,)))
+        downstream = rows_to_dicts(conn.execute(
+            "SELECT dst_table, via FROM lineage WHERE src_table=?", (name,)))
+    return {"table": name, "upstream": upstream, "downstream": downstream}
