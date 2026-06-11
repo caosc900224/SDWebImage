@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mini DataWorks 数据平台</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; background: #f0f2f5; color: #333; }
+  header { background: #1f3a93; color: #fff; padding: 14px 24px; display: flex; align-items: center; gap: 16px; }
+  header h1 { font-size: 18px; font-weight: 600; }
+  header span { font-size: 12px; opacity: .8; }
+  nav { background: #fff; padding: 0 24px; border-bottom: 1px solid #e3e6eb; display: flex; gap: 4px; }
+  nav button { border: 0; background: none; padding: 12px 16px; font-size: 14px; cursor: pointer; color: #555; border-bottom: 2px solid transparent; }
+  nav button.active { color: #1f3a93; border-bottom-color: #1f3a93; font-weight: 600; }
+  main { padding: 20px 24px; max-width: 1200px; margin: 0 auto; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 20px; }
+  .card { background: #fff; border-radius: 8px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  .card .num { font-size: 26px; font-weight: 700; color: #1f3a93; }
+  .card .label { font-size: 13px; color: #888; margin-top: 4px; }
+  .panel { background: #fff; border-radius: 8px; padding: 18px; box-shadow: 0 1px 3px rgba(0,0,0,.06); margin-bottom: 18px; }
+  .panel h2 { font-size: 15px; margin-bottom: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #f0f0f0; }
+  th { color: #888; font-weight: 500; background: #fafafa; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+  .tag.success, .tag.ok { background: #e6f7e6; color: #2e7d32; }
+  .tag.failed, .tag.error, .tag.block { background: #fdecea; color: #c62828; }
+  .tag.running, .tag.warn { background: #fff7e0; color: #b26a00; }
+  .tag.pending, .tag.unknown { background: #eee; color: #777; }
+  .tag.online { background: #e6f7e6; color: #2e7d32; }
+  .tag.paused { background: #eee; color: #777; }
+  .tag.ods { background: #e3f2fd; color: #1565c0; } .tag.dwd { background: #ede7f6; color: #5e35b1; }
+  .tag.dws { background: #e0f2f1; color: #00695c; } .tag.ads { background: #fce4ec; color: #ad1457; }
+  button.action { border: 1px solid #1f3a93; color: #1f3a93; background: #fff; border-radius: 4px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+  button.action:hover { background: #1f3a93; color: #fff; }
+  input, select { padding: 6px 8px; border: 1px solid #d6d9de; border-radius: 4px; font-size: 13px; }
+  .formrow { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  pre.log { background: #1e1e1e; color: #d4d4d4; padding: 12px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; max-height: 300px; overflow: auto; }
+  .dag-node { display: inline-block; background: #eef2ff; border: 1px solid #c5cdf3; border-radius: 6px; padding: 4px 10px; margin: 2px; font-size: 12px; }
+  .muted { color: #999; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🛠 Mini DataWorks 数据平台</h1>
+  <span>一站式数据集成 · 开发 · 调度 · 治理</span>
+</header>
+<nav id="nav"></nav>
+<main id="main"></main>
+
+<script>
+const TABS = [
+  ["overview", "工作台"], ["datasource", "数据源管理"], ["integration", "数据集成"],
+  ["develop", "数据开发"], ["ops", "运维中心"], ["quality", "数据质量"], ["catalog", "数据地图"],
+];
+let current = "overview";
+
+const $ = (sel) => document.querySelector(sel);
+const api = async (path, opts) => {
+  const res = await fetch("/api" + path, opts ? {
+    method: opts.method || "POST",
+    headers: { "Content-Type": "application/json" },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  } : undefined);
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || res.statusText);
+  return data;
+};
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const tag = (v) => `<span class="tag ${esc(v)}">${esc(v)}</span>`;
+
+function renderNav() {
+  $("#nav").innerHTML = TABS.map(([k, label]) =>
+    `<button class="${k === current ? "active" : ""}" onclick="go('${k}')">${label}</button>`).join("");
+}
+function go(tab) { current = tab; renderNav(); VIEWS[tab](); }
+
+function dagSVG(nodes) {
+  // 按「最长上游路径」分层，每层一列，绘制依赖连线
+  const byName = Object.fromEntries(nodes.map(n => [n.name, n]));
+  const level = {};
+  const calc = (n, seen) => {
+    if (level[n.name] != null) return level[n.name];
+    if (seen.has(n.name)) return 0; // 环保护
+    seen.add(n.name);
+    level[n.name] = n.upstream.length
+      ? 1 + Math.max(...n.upstream.map(u => byName[u] ? calc(byName[u], seen) : 0)) : 0;
+    return level[n.name];
+  };
+  nodes.forEach(n => calc(n, new Set()));
+  const cols = {};
+  nodes.forEach(n => (cols[level[n.name]] ??= []).push(n));
+  const W = 180, H = 44, GX = 70, GY = 18;
+  const pos = {};
+  Object.entries(cols).forEach(([lv, ns]) => ns.forEach((n, i) => {
+    pos[n.name] = { x: lv * (W + GX) + 8, y: i * (H + GY) + 8 };
+  }));
+  const width = (Math.max(...Object.values(level)) + 1) * (W + GX) - GX + 16;
+  const height = Math.max(...Object.values(cols).map(c => c.length)) * (H + GY) - GY + 16;
+  let edges = "", boxes = "";
+  nodes.forEach(n => {
+    const p = pos[n.name];
+    n.upstream.forEach(u => {
+      const q = pos[u];
+      if (!q) return;
+      edges += `<path d="M${q.x + W},${q.y + H / 2} C${q.x + W + GX / 2},${q.y + H / 2} ` +
+        `${p.x - GX / 2},${p.y + H / 2} ${p.x - 6},${p.y + H / 2}" ` +
+        `fill="none" stroke="#9aa7d8" stroke-width="1.5" marker-end="url(#arr)"/>`;
+    });
+    boxes += `<g><rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="6" fill="#eef2ff" stroke="#c5cdf3"/>
+      <text x="${p.x + W / 2}" y="${p.y + 19}" text-anchor="middle" font-size="12" fill="#333">${esc(n.name)}</text>
+      <text x="${p.x + W / 2}" y="${p.y + 35}" text-anchor="middle" font-size="10" fill="#888">${esc(n.node_type)}</text></g>`;
+  });
+  return `<svg width="${width}" height="${height}" style="max-width:100%">
+    <defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 Z" fill="#9aa7d8"/></marker></defs>${edges}${boxes}</svg>`;
+}
+
+function tableHTML(headers, rows) {
+  return `<table><thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead>
+    <tbody>${rows.length ? rows.join("") : `<tr><td colspan="${headers.length}" class="muted">暂无数据</td></tr>`}</tbody></table>`;
+}
+
+const VIEWS = {
+  async overview() {
+    const o = await api("/overview");
+    const items = [
+      [o.datasources, "数据源"], [o.sync_tasks, "同步任务"], [o.workflows, "工作流"], [o.nodes, "调度节点"],
+      [o.instances_today, "今日实例"], [o.instances_failed, "失败实例"], [o.quality_rules, "质量规则"], [o.catalog_tables, "元数据表"],
+    ];
+    $("#main").innerHTML = `<div class="cards">${items.map(([n, l]) =>
+      `<div class="card"><div class="num">${n}</div><div class="label">${l}</div></div>`).join("")}</div>
+      <div class="panel"><h2>快速开始</h2>
+      <p style="font-size:13px;line-height:2">① 在「数据源管理」注册库连接 → ② 在「数据集成」配置同步任务 →
+      ③ 在「数据开发」编排 DAG 工作流并运行 → ④ 到「运维中心」查看实例与日志 →
+      ⑤ 用「数据质量」校验产出 → ⑥ 在「数据地图」检索元数据。</p></div>`;
+  },
+
+  async datasource() {
+    const list = await api("/datasources");
+    const rows = list.map(d => `<tr><td>${d.id}</td><td>${esc(d.name)}</td><td>${esc(d.type)}</td>
+      <td>${esc(d.host)}${d.port ? ":" + d.port : ""}</td><td>${esc(d.database_ || "-")}</td>
+      <td>${esc(d.env)}</td><td>${tag(d.status)}</td>
+      <td><button class="action" onclick="testDS(${d.id})">测试连通</button>
+          <button class="action" onclick="delDS(${d.id})">删除</button></td></tr>`);
+    $("#main").innerHTML = `<div class="panel"><h2>新建数据源</h2>
+      <div class="formrow">
+        <input id="ds-name" placeholder="名称">
+        <select id="ds-type"><option>mysql</option><option>oracle</option><option>postgresql</option>
+          <option>oss</option><option>kafka</option><option>maxcompute</option></select>
+        <input id="ds-host" placeholder="主机">
+        <input id="ds-port" placeholder="端口" style="width:80px">
+        <input id="ds-db" placeholder="库名">
+        <select id="ds-env"><option>dev</option><option>prod</option></select>
+        <button class="action" onclick="addDS()">创建</button>
+      </div></div>
+      <div class="panel"><h2>数据源列表</h2>${tableHTML(
+        ["ID","名称","类型","地址","库","环境","状态","操作"], rows)}</div>`;
+  },
+
+  async integration() {
+    const [tasks, dss] = await Promise.all([api("/sync-tasks"), api("/datasources")]);
+    const opts = dss.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join("");
+    const rows = tasks.map(t => `<tr><td>${t.id}</td><td>${esc(t.name)}</td>
+      <td>${esc(t.source_name)}.${esc(t.source_table)}</td><td>${esc(t.target_name)}.${esc(t.target_table)}</td>
+      <td>${esc(t.mode)}</td><td><button class="action" onclick="runSync(${t.id})">试跑</button></td></tr>`);
+    $("#main").innerHTML = `<div class="panel"><h2>新建同步任务</h2>
+      <div class="formrow">
+        <input id="st-name" placeholder="任务名">
+        <select id="st-src">${opts}</select><input id="st-srctab" placeholder="源表">
+        <span style="align-self:center">→</span>
+        <select id="st-dst">${opts}</select><input id="st-dsttab" placeholder="目标表">
+        <select id="st-mode"><option value="full">全量</option><option value="incremental">增量</option></select>
+        <button class="action" onclick="addSync()">创建</button>
+      </div></div>
+      <div class="panel"><h2>同步任务</h2>${tableHTML(["ID","名称","源","目标","模式","操作"], rows)}</div>`;
+  },
+
+  async develop() {
+    const wfs = await api("/workflows");
+    const panels = wfs.map(wf => {
+      const paused = wf.status === "paused";
+      return `<div class="panel"><h2>${esc(wf.name)} ${tag(wf.status)}
+          <span style="float:right">
+            <button class="action" onclick="toggleWF(${wf.id}, ${paused})">${paused ? "恢复调度" : "暂停调度"}</button>
+            <button class="action" onclick="runWF(${wf.id})">▶ 运行工作流</button></span></h2>
+        <p class="muted">负责人 ${esc(wf.owner)} · 调度 ${esc(wf.schedule)} · ${esc(wf.description || "")}</p>
+        <div style="margin-top:12px;overflow-x:auto">${wf.nodes.length
+          ? dagSVG(wf.nodes) : '<span class="muted">暂无节点</span>'}</div>
+        <div id="wf-result-${wf.id}" style="margin-top:10px"></div></div>`;
+    }).join("");
+    $("#main").innerHTML = `<div class="panel"><h2>新建工作流</h2>
+      <div class="formrow">
+        <input id="wf-name" placeholder="工作流名称">
+        <input id="wf-schedule" placeholder="cron（如 00 02 * * *）" value="00 02 * * *">
+        <input id="wf-desc" placeholder="描述" style="width:260px">
+        <button class="action" onclick="addWF()">创建</button>
+      </div></div>${panels}`;
+  },
+
+  async ops() {
+    const list = await api("/instances?limit=50");
+    const rows = list.map(i => `<tr><td>${i.id}</td><td>${esc(i.node_name)}</td>
+      <td>${esc(i.workflow_name || "-")}</td><td>${esc(i.trigger_)}</td><td>${tag(i.status)}</td>
+      <td>${esc(i.started_at || "-")}</td><td>${esc(i.finished_at || "-")}</td>
+      <td><button class="action" onclick="showLog(${i.id})">日志</button>
+        ${i.status === "failed" ? `<button class="action" onclick="rerun(${i.id})">重跑</button>` : ""}</td></tr>`);
+    $("#main").innerHTML = `<div class="panel"><h2>任务实例（最近 50 条）</h2>${tableHTML(
+        ["实例ID","节点","工作流","触发","状态","开始","结束","操作"], rows)}
+      <div id="log-box" style="margin-top:12px"></div></div>`;
+  },
+
+  async quality() {
+    const [rules, checks] = await Promise.all([api("/quality/rules"), api("/quality/checks?limit=20")]);
+    const ruleRows = rules.map(r => `<tr><td>${r.id}</td><td>${esc(r.name)}</td>
+      <td>${esc(r.table_name)}${r.column_name ? "." + esc(r.column_name) : ""}</td>
+      <td>${esc(r.rule_type)}</td><td>${tag(r.severity)}</td>
+      <td>${r.last_passed == null ? '<span class="muted">未校验</span>' : tag(r.last_passed ? "success" : "failed")}</td>
+      <td><button class="action" onclick="runCheck(${r.id})">触发校验</button></td></tr>`);
+    const checkRows = checks.map(c => `<tr><td>${esc(c.checked_at)}</td><td>${esc(c.rule_name)}</td>
+      <td>${esc(c.table_name)}</td><td>${tag(c.passed ? "success" : "failed")}</td><td>${esc(c.detail)}</td></tr>`);
+    $("#main").innerHTML = `<div class="panel"><h2>质量规则</h2>${tableHTML(
+        ["ID","规则","对象","类型","级别","最近结果","操作"], ruleRows)}</div>
+      <div class="panel"><h2>校验记录（最近 20 条）</h2>${tableHTML(
+        ["时间","规则","表","结果","详情"], checkRows)}</div>`;
+  },
+
+  async catalog(keyword = "") {
+    const list = await api("/catalog/tables?keyword=" + encodeURIComponent(keyword));
+    const rows = list.map(t => `<tr><td>${tag(t.layer)}</td><td>${esc(t.db_name)}.${esc(t.table_name)}</td>
+      <td>${esc(t.description)}</td><td>${t.row_count.toLocaleString()}</td><td>${esc(t.owner)}</td>
+      <td><button class="action" onclick="showTable(${t.id})">字段</button></td></tr>`);
+    $("#main").innerHTML = `<div class="panel"><h2>数据地图</h2>
+      <div class="formrow"><input id="cat-kw" placeholder="按表名 / 描述搜索" value="${esc(keyword)}" style="width:280px">
+        <button class="action" onclick="VIEWS.catalog($('#cat-kw').value)">搜索</button></div>
+      ${tableHTML(["分层","表","描述","行数","负责人","操作"], rows)}
+      <div id="table-detail" style="margin-top:12px"></div></div>`;
+  },
+};
+
+async function safely(fn) { try { await fn(); } catch (e) { alert(e.message); } }
+const addDS = () => safely(async () => {
+  await api("/datasources", { body: {
+    name: $("#ds-name").value, type: $("#ds-type").value, host: $("#ds-host").value,
+    port: $("#ds-port").value ? +$("#ds-port").value : null,
+    database: $("#ds-db").value || null, env: $("#ds-env").value } });
+  VIEWS.datasource();
+});
+const testDS = (id) => safely(async () => {
+  const r = await api(`/datasources/${id}/test`, {});
+  alert(r.connected ? "✅ 连通成功" : "❌ 连通失败"); VIEWS.datasource();
+});
+const delDS = (id) => safely(async () => {
+  if (!confirm("确认删除该数据源？")) return;
+  await api(`/datasources/${id}`, { method: "DELETE" }); VIEWS.datasource();
+});
+const addSync = () => safely(async () => {
+  await api("/sync-tasks", { body: {
+    name: $("#st-name").value, source_id: +$("#st-src").value, source_table: $("#st-srctab").value,
+    target_id: +$("#st-dst").value, target_table: $("#st-dsttab").value, mode: $("#st-mode").value } });
+  VIEWS.integration();
+});
+const runSync = (id) => safely(async () => {
+  const r = await api(`/sync-tasks/${id}/run`, {});
+  alert(`实例 #${r.instance_id} 运行${r.status === "success" ? "成功 ✅" : "失败 ❌"}`);
+});
+const addWF = () => safely(async () => {
+  await api("/workflows", { body: {
+    name: $("#wf-name").value, schedule: $("#wf-schedule").value, description: $("#wf-desc").value } });
+  VIEWS.develop();
+});
+const runWF = (id) => safely(async () => {
+  const box = $(`#wf-result-${id}`);
+  box.innerHTML = '<span class="muted">运行中…</span>';
+  const r = await api(`/workflows/${id}/run`, {});
+  let html = r.results.map(x =>
+    `<div style="font-size:13px;padding:2px 0">${tag(x.status)} ${esc(x.node)}
+     <span class="muted">实例 #${x.instance_id}</span></div>`).join("");
+  if (r.quality_checks.length) {
+    html += `<div class="muted" style="margin-top:6px">产出质量校验：</div>` + r.quality_checks.map(q =>
+      `<div style="font-size:13px;padding:2px 0">${tag(q.passed ? "success" : "failed")}
+       ${esc(q.rule)} <span class="muted">${esc(q.detail)}</span></div>`).join("");
+  }
+  box.innerHTML = html;
+});
+const toggleWF = (id, paused) => safely(async () => {
+  await api(`/workflows/${id}/${paused ? "resume" : "pause"}`, {});
+  VIEWS.develop();
+});
+const rerun = (id) => safely(async () => {
+  const r = await api(`/instances/${id}/rerun`, {});
+  alert(`重跑实例 #${r.instance_id}（${r.node}）：${r.status === "success" ? "成功 ✅" : "失败 ❌"}`);
+  VIEWS.ops();
+});
+const showLog = (id) => safely(async () => {
+  const r = await api(`/instances/${id}/log`);
+  $("#log-box").innerHTML = `<h2 style="font-size:14px;margin-bottom:8px">实例 #${id} 日志 ${tag(r.status)}</h2>
+    <pre class="log">${esc(r.log || "(无日志)")}</pre>`;
+});
+const runCheck = (id) => safely(async () => {
+  const r = await api(`/quality/rules/${id}/check`, {});
+  alert(`${r.passed ? "✅ 通过" : "❌ 不通过"}\n${r.detail}`); VIEWS.quality();
+});
+const showTable = (id) => safely(async () => {
+  const [t, lin] = await Promise.all([api(`/catalog/tables/${id}`), api(`/catalog/tables/${id}/lineage`)]);
+  const node = (name) => `<span class="dag-node">${esc(name)}</span>`;
+  const lineage = (lin.upstream.length || lin.downstream.length)
+    ? `<h2 style="font-size:14px;margin:12px 0 8px">血缘</h2>
+       <div style="font-size:13px">${lin.upstream.map(u => node(u.src_table)).join(" ") || '<span class="muted">无上游</span>'}
+       <b style="margin:0 8px">→</b>${node(t.table_name)}<b style="margin:0 8px">→</b>
+       ${lin.downstream.map(d => node(d.dst_table)).join(" ") || '<span class="muted">无下游</span>'}</div>`
+    : "";
+  $("#table-detail").innerHTML = `<h2 style="font-size:14px;margin-bottom:8px">${esc(t.db_name)}.${esc(t.table_name)} 字段</h2>
+    ${tableHTML(["字段","类型","注释"], t.columns.map(c =>
+      `<tr><td>${esc(c.name)}</td><td>${esc(c.data_type)}</td><td>${esc(c.comment)}</td></tr>`))}${lineage}`;
+});
+
+renderNav();
+VIEWS.overview();
+</script>
+</body>
+</html>
